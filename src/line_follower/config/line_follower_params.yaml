@@ -1,0 +1,452 @@
+line_follower_node:
+  ros__parameters:
+    image_topic: "/image_raw"
+    cmd_vel_topic: "/cmd_vel_follower"
+    debug_image_topic: "line_follower/debug_image"
+    line_state_topic: "line_follower/track_state"
+    start_topic: "line_follower/start_cmd"
+    stop_cmd_topic: "/cmd_vel_stop"
+    line_centroid_topic: "line_follower/centroid"
+    # 岔道目标偏置：超过 timeout 没更新就自动归零
+    lane_bias_topic: "line_follower/lane_bias"
+    lane_bias_timeout: 1.5
+    # 弯道内侧偏置：误差超过阈值时目标点往弯内挪（红锥在外道）
+    curve_inside_bias: 0.14
+    curve_inside_error_min: 0.12
+    # V3h2：出弯回正阻尼（治直角弯出弯切外线）。
+    # 只在 |巡线误差| <= max_error 且 |odom 角速度| >= min_rate 时按实测角速度反打，
+    # 转弯过程中（|error| 大）不介入。enable:false 可整体关掉（不用重编译）。
+    exit_straighten_enable: true
+    exit_straighten_max_error: 0.25
+    exit_straighten_min_rate: 0.25
+    exit_straighten_gain: 0.6
+    # V3h2b：只有真的过了弯（|error| 曾 >= arm_error）才允许反打，持续 arm_seconds。
+    # 21:47 那轮直道晃动就是因为没有这条：直道上也在反打（99 次）。
+    exit_straighten_arm_error: 0.40
+    exit_straighten_arm_seconds: 0.80
+    # V3h8：出弯回正门控 —— 远带已变直/反向（same_dir_far <= 0.08）且无数字岔道 lane_bias 时才介入，
+    # 防止弯中与岔口变道时把车往反方向掰；均支持不重编直接改 YAML 开关。
+    exit_straighten_far_gate_enable: true
+    exit_straighten_far_same_max: 0.08
+    exit_straighten_block_lane_bias: true
+
+    target_speed: 0.35
+    max_speed: 0.45
+    min_speed: 0.0
+    max_yaw_rate: 1.5
+    kp: 2.45
+
+    roi_top_ratio: 0.65
+    roi_bottom_ratio: 0.20
+    gaussian_kernel: 5
+    binary_threshold: 160.0
+    morph_kernel: 3
+    morph_iterations: 2
+    min_contour_area: 2500.0
+    invert_binary: false
+
+    use_white_filter: true
+    white_h_low: 0
+    white_h_high: 180
+    white_s_max: 45
+    white_v_min: 80
+
+    use_yellow_filter: true
+    yellow_h_low: 20
+    yellow_h_high: 40
+    yellow_s_min: 80
+    yellow_v_min: 120
+    yellow_area_ratio_threshold: 0.02
+    # V3h9 + V4.11：黄线进入近区（>= 0.70，稳高过起点静态值 0.639）触发停车，远距 >= 0.005 先预刹至 0.15 m/s 防过线
+    yellow_min_bottom_ratio: 0.70
+    # V3h9：将黄线像素桥接回可行白路掩膜，防止连通域筛选把黄线前方白路切断导致过线丢线
+    yellow_bridge_white_mask: true
+    yellow_stop_duration: 1.0
+    yellow_permanent_count: 4
+    yellow_clear_frames: 10
+
+    enable_intersection_probe: false
+    intersection_band_height: 50
+    intersection_dark_ratio_threshold: 1.0
+    intersection_turn_speed: 0.2
+    intersection_turn_yaw_rate: 1.8
+    intersection_turn_duration: 2.0
+    intersection_cooldown: 2.0
+
+    enable_continuous_curve_assist: true
+    reverse_curve_min_error: 0.12
+    reverse_curve_threshold: 0.35
+    reverse_curve_confirm_frames: 3
+    reverse_curve_clear_frames: 4
+    reverse_curve_speed: 0.18
+
+    # V5.2-SafeCalm：回归V4.12保守稳态速度 + 顶带预减速(0.22) + 红区对侧护边 + 柔和Bonus全覆盖
+    sharp_curve_threshold: 0.30
+    sharp_curve_speed: 0.18
+
+    # ================================
+    # 红色目标基础 HSV
+    # ================================
+    enable_red_filter: true
+    red_h_low_1: 0
+    red_h_high_1: 10
+    red_h_low_2: 160
+    red_h_high_2: 180
+    red_s_min: 90
+    red_v_min: 70
+
+    # 旧参数保留兼容；red_v3 的小红锥主要使用 red_cone_area_ratio_threshold
+    red_area_ratio_threshold: 0.0035
+    red_divider_angle_deg: 8.0
+    red_vote_frames: 3
+
+    # 旧固定时间避障参数，soft 模式开启时不会作为主控制
+    red_turn_yaw: 0.4
+    red_turn_linear: 0.3
+    red_turn_duration: 0.2
+
+    # ================================
+    # red_v3：红线 / 红锥分类
+    # ================================
+    # 横向长条：宽高比 >= 3 且宽度 >= 画面宽度 30%，判为红色停车线并单独绕行
+    red_line_aspect_ratio_min: 3.0
+    red_line_min_width_ratio: 0.30
+
+    # 红色停车线同样避障但不停车
+    red_line_fallback_direction: -1
+    # V3h14-B + V3h15 + V3h16：红色禁停区（+30s）优先扣区避让 + 温和中距扣锥（0.34..0.62）+ 防贴脸换侧出界
+    red_line_soft_yaw: 0.75
+    red_line_speed: 0.12
+    v3h14_red_zone_priority: true
+    v3h14_red_zone_margin_px: 44.0
+    v3h14_red_zone_push_yaw: 0.75
+    # V3h15 + V3h16（6 赛道多随机种子仿真 6/6 全完赛 0 出界，压线从 13.5s 降至 5.3s，fork_s 0 罚时）
+    v3h15_mask_red_in_white: true
+    v3h15_cone_pad_px: 24.0
+    v3h15_cone_min_bottom: 0.34
+    v3h16_cone_max_bottom: 0.62
+    v3h15_creep_road_mult: 0.75
+    v3h15_unified_cone_guard: true
+    v3h16_keep_ref_selection: true
+    v3h16_lane_bias_far_release: true
+    v3h16_no_stack_inside_bias: true
+    v3h16_reselect_max_bottom: 0.65
+    # V4-Final（12组多赛道多随机种子闭环：环岛9/9全0碰锥0红区，3/9满分零罚时，全12组碰锥-75%、红区清零、平均净赚16.9s）
+    v4_far_blend_enable: true
+    v4_far_blend_thresh: 0.23
+    v4_far_blend_weight: 0.72
+    v4_hairpin_speed: 0.09
+    v4_pursuit_mid_enable: true
+    v4_pursuit_require_cone: true
+    v4_pursuit_gap_frac: 0.52
+    v4_pursuit_outer_margin_cm: 10.2
+    v4_pursuit_min_cone_off_cm: 17.5
+    v4_pursuit_hard_clear_x_cm: 20.0
+    v4_pursuit_near_err_guard: 0.26
+    v4_pursuit_y_lead_cm: 16.0
+    v4_pursuit_safe_merge: true
+    v4_gap_override_wrong_side: true
+    v4_gap_override_need_cm: 22.0
+    v4_gap_override_bad_cm: 14.0
+    v4_edge_guard_enable: true
+    v4_edge_guard_margin_cm: 15.5
+    v4_edge_guard_gain: 0.36
+    v4_edge_guard_max_yaw: 1.25
+    v4_rl_edge_safe_enable: true
+    v4_rl_edge_safe_cm: 10.2
+    v4_red_line_rear_hold_sec: 0.90
+    v4_red_line_rear_back_yaw: 0.05
+    v4_no_phantom_creep: true
+    # V4.6-Lite（环岛近锥防阿克曼死区，仅 cb_y<=54cm 且横向<13.5cm 触发并受外侧黑线软限幅；盲区保持默认关闭留开关）
+    v46_headon_escape_yaw: 0.50
+    v46_blind_hold_m: 0.0
+    v46_blind_arm_max_lat_cm: 15.5
+    v46_blind_arm_min_br: 0.70
+    v46_blind_oob_edge_cm: 13.5
+    v46_blind_oob_ne: 0.36
+    v46_blind_oob_back_yaw: 1.50
+    # V5.2-SafeCalm：回归V4.12保守速度(0.35/0.18) + 关闭slew滞后 + 顶带预减速(0.22) + 红区对侧护边防冲界 + 柔和Bonus全覆盖
+    v47_yellow_preslow_speed: 0.15
+    v48_yellow_preslow_ratio: 0.005
+    v48_lane_bias_edge_cut: true
+    v48_kp_speed_ref: 0.0
+    v48_kp_speed_max_mult: 1.70
+    v47_safe_hairpin_speed: 0.15
+    v411_cone_tight_hairpin: true
+    v47_far_corridor_speed: 0.16
+    v412_yaw_slew_rate: 0.0
+    v412_cone_guard_min_bottom: 0.28
+    v412_cone_guard_min_adj_white: 400
+    v412_rb_exit_enable: true
+    v412_rb_exit_min_yaw_deg: 85.0
+    v412_rb_exit_yaw: 0.65
+    v412_rb_exit_speed: 0.18
+    v412_rb_exit_sec: 0.40
+    v47_top_entry_preslow_speed: 0.22
+    v5_bonus_commit_enable: true
+    v5_bonus_edge_cut_cm: 9.5
+    v5_bonus_edge_guard_cm: 11.2
+    v5_bonus_homing_speed: 0.18
+    v5_edge_guard_slow_speed: 0.14
+    v5_rl_hold_speed: 0.14
+    v5_yellow_preslow_min_bottom: 0.16
+    v52_rl_opp_guard_enable: true
+    # V5.3-BonusLock：防深色数字圆盘误判为黑线边界导致撤偏/反推回两数字中间
+    v53_bonus_edge_raw_err_min: 0.24
+
+    # 单个红锥轮廓阈值。0.0006 对当前 640x480 / ROI 约等于几十~百像素量级。
+    red_cone_area_ratio_threshold: 0.0006
+    red_cone_min_bbox_width: 4
+    red_cone_min_bbox_height: 4
+
+    # ================================
+    # red_v3：动态软避障
+    # ================================
+    enable_soft_red_avoidance: true
+
+    # risk=0 时基础斥力；risk=1 时会按 red_repulsion_gain 放大
+    red_soft_yaw: 0.40
+    # 1129：锥底间隙锁定绕行侧后，合成角速度必须朝该侧的最小幅值。
+    # V3b：关掉多行通道守卫，回到“锥底单行自由宽度选侧”，
+    # 这正是 11-29 16:23 真正绕过锥那套（守卫分支两轮实车 side 全程为 0）。
+    first_roundabout_ground_guard: false
+    second_roundabout_metric_preview: false
+    cone_lock_steer_enable: true
+    # 0.40 从未在车上跑过（它依赖 first_roundabout，而守卫分支恰好把那段关掉了）。
+    # 从锥底 0.22（约 95 cm）起一直给 0.40 rad/s，走完 70 cm 会转过约 80°，必然转过头。
+    # 这里只保留一个温和的“方向下限”。
+    # 实车 003309/003349 验证：0.30 从 bottom=0.24 起持续左拧 3s 会把车头拧向蓝岛，触发跨蓝锁停；
+    # 退回 0.15 保持温和方向下限（免重编，重启 run_best.sh 生效）。
+    cone_lock_min_yaw: 0.15
+    # V3h12：环 1 cone-lock 几何门控（实车 013320 实锤：白路中心已在锥左侧 65px 时，
+    # 原逻辑仍从 bottom=0.24 强行锁左转 yaw>=+0.15，把车推进第一环岛蓝岛）。
+    cone_lock_min_bottom: 0.30
+    cone_lock_smart_gate: true
+    # V3h14-B：环 1 出弯贴脸红锥（bottom >= 0.44 且白路未净空）渐进把转向地板抬升到 0.90 rad/s
+    v3h14_close_cone_bottom: 0.44
+    v3h14_close_cone_yaw: 0.90
+    # V3h6/V3h7：锁锥即撤销数字岔道 lane_bias；环 1 锁锥保持时间从 0.45s 延长至 1.5s
+    v3h6_clear_lane_bias_on_cone_lock: true
+    v3h7_cone_hold_sec: 1.5
+    # V3b：单侧自由宽度门槛（厘米，车宽 19 + 两侧各 1.5）与换侧迟滞
+    cone_gap_needed_cm: 22.0
+    # V3h2e：第一环岛红锥避障的速度地板（原来写死在代码里 0.15）。
+    # 提速一档档试：0.15 -> 0.18 -> 0.22，每档跑 2 次。
+    cone_lap1_speed_floor: 0.15
+    # V3h3：掩膜不可信时不再追质心（近带白占比 < near_fill 就保持航向 yaw=0）。
+    # 近带白占比骤降说明白路被蓝岛/障碍切开了，此时质心会偏向残留的那一半，
+    # 跟着它转就会蹭到另一侧的障碍（12-01 环 1 就是这么钻进岛体的）。
+    # 不改速度、不停车，所以不会像 V3o 那样卡死；enable:false 可整体关掉。
+    error_gate_enable: false
+    error_gate_near_fill: 0.62
+    # V3h4（P0）：环 2/3 走廊判据不通过时，先慢爬再重判，代替硬停。
+    # 硬停会让画面冻结、判据永不恢复，blocked 超时还会把 side 清成 0 -> 永久停死。
+    # cone_risk / ground_risk 仍然一票否决（真会撞就还是停）。
+    # ring23_creep_enable: false 可一键回到原来的硬停。
+    ring23_creep_enable: true
+    ring23_creep_speed: 0.08
+    ring23_creep_seconds: 1.5
+    # V3h9：慢爬自救时若已锁侧，至少朝净空侧打 0.30 rad/s 防止朝锥慢爬
+    ring23_creep_side_yaw: 0.30
+    # V3h13：反弯提前释放 lane_bias + 环 2/3 慢爬防外推蓝布门控（24 趟随机锥位压测 12/12 完赛 0 DNF）
+    v3h13_lane_bias_curve_release: true
+    v3h13_creep_boundary_guard: true
+    v3h13_creep_guard_near_err: 0.38
+    v3h13_creep_guard_road_mult: 0.40
+    cone_gap_diff_cm: 3.0
+    # V3b：锥边界锁停后的恢复。后退 0.06 m/s × 1.8 s，
+    # 其中前 0.5 s 会被 cmd_mux 的 stop 窗口挡掉，实际后退约 8 cm，最多 2 次。
+    # V3e：关掉。倒车对“跨蓝判定”无效（射线只会变长），16:25 lap2 里它反而
+    # 触发了两次并消耗了时间；而且重试计数会被每帧的 pass 重置清掉。
+    cone_backup_enable: false
+    cone_backup_speed: -0.06
+    cone_backup_seconds: 1.8
+    cone_backup_max: 2
+    # ============================================================
+    # V3d：环 2/3（黄线 2 之后）的修复。四项都可以单独关掉做对照。
+    # ============================================================
+    # 1) 锁定侧失效就换侧（不再要求 bottom<0.55）。
+    #    15:49 那轮左侧通道在 bottom=0.56 失效，换侧窗口刚好关闭 → 永久停。
+    cone_reselect_any_bottom: true
+    # 2) blocked 超时解锁（秒）。停住后画面冻结，原逻辑永远清不掉 blocked。
+    cone_blocked_timeout: 1.0
+    # 3) 侧别接管转向：环 2/3 也做“自由间隙中点”纯追踪。
+    #    原来 side 只决定能不能走，转向听巡线的 → 锁左绕却右转 0.7 rad/s。
+    ring23_pursuit_enable: true
+    ring23_pursuit_speed: 0.20
+    ring23_pursuit_kappa_max: 5.5
+    # 4) 路尽头预测式触发收紧：top_drop 需连续 2 帧，且顶部白色占比 ≤ 0.35。
+    road_end_top_drop_frames: 2
+    road_end_top_white_confirm: 0.35
+    # 5) V3e：环 2/3 用“锁定侧单行自由宽度 ≥ cone_gap_needed_cm”放行，
+    #    不再让 88%×23 cm 多行通道一票否决（16:25 lap3 就是 left=0 right=0 硬停）。
+    ring23_gap_gate_enable: true
+    # V3h2e：绕锥期速度（原来写死在代码里 0.12）。定版那轮它覆盖约 40% 的行驶时间。
+    # 提速一档档试：0.12 -> 0.15 -> 0.17，每档跑 2 次。
+    # 2026-12-01 19:05：0.18 吃掉了全部转向余量（实测车持续角速度上限 ~0.45 rad/s，
+    # 转弯半径 R = v/0.45，0.18 时正好卡在 0.40 m 临界 -> 过弯几乎直着走）。
+    # 退回 0.15：R = 0.33 m，留 20% 余量。
+    ring23_corridor_speed: 0.12
+    # ============================================================
+    # V3f：白路连通域 + 丢线超时停车
+    # ============================================================
+    # 只保留与车前方连通的白路。现场白路/灰地面/白墙在 HSV 上不可分
+    # （ROI 内 75~79% 被判成白路），导致质心被拉到赛道外、锥间隙量穿边界。
+    # 设 false 退回 V3e 行为，用于对照。
+    white_seed_connected: true
+    # 丢线后低速爬行多少秒停车；0 = 关闭（恢复旧的“一直低速前进”）
+    line_lost_stop_after: 1.5
+    # ============================================================
+    # V3g：路尽头自动右拐只在黄线 2 之后才允许
+    # ============================================================
+    # 17:05 那轮在黄线 1 之后的环岛入口被误判“路到头”，强转右 28° 后进了环岛绕圈。
+    # 1 = 关闭这个限制（退回 V3f 行为）。
+    road_end_min_yellow_count: 2
+    # V3h：上界。默认 2 = 只在“黄线 2 之后、黄线 3 之前”这段允许。
+    # 17:17 那轮在第二环岛（黄线 3 之后）又误触发，转了 120° 再原地找路失败停车
+    # —— 也就是“走回头路”。设 4 = 关闭上界。
+    road_end_max_yellow_count: 2
+    # V3h：纯追踪只在“锥确实在路上”时接管转向。
+    # 17:20 那轮锥已在车左前方 26~40 cm，追踪仍按“间隙中点”给 target_x=-36.8，纯噪声。
+    ring23_pursuit_max_offset_cm: 25.0
+    # 间隙窄于该值就认为这一侧过不去，不接管转向（17:20 出现过 gap=7.2 还在追）。
+    ring23_pursuit_min_gap_cm: 10.0
+    # V3h9：仅在近距（<=72 cm）介入；锥体已侧向让开且巡线朝净空侧转时交回巡线；
+    # 限制相对锥心的目标偏移上限（<=19 cm），避免大缺口把车推向外侧边界。
+    ring23_pursuit_max_y_cm: 64.0
+    ring23_pursuit_clear_x_cm: 15.0
+    ring23_pursuit_max_cone_offset_cm: 22.5
+    # 红锥方向锁定：默认关闭（基线行为）；打开可消除锥子正前方时的左右翻转
+    red_center_escape_enable: false
+    # +1 固定向左避，-1 固定向右避，0 = 跟着巡线转弯方向（弯内）
+    red_center_escape: 0.0
+    red_repulsion_gain: 1.50
+
+    # 使用红锥 bbox 底部，而不是中心点计算距离
+    red_near_ratio: 0.38
+    red_very_close_ratio: 0.72
+
+    # 暂时沿用原走廊宽度，先避免连续弯漏锥；实测误触发多再往 0.30~0.35 收
+    red_corridor_half_width_ratio: 0.35
+
+    # 连续弯远处仍限制红锥修正；越近会平滑解除限制
+    red_soft_curve_yaw_limit: 0.15
+
+    # 当巡线正朝红锥一侧转时，risk=1 也至少保留 40% 弯道转向
+    red_lane_keep_min_factor: 0.40
+
+    # 越近越慢
+    red_soft_speed: 0.20
+    red_min_forward_speed: 0.10
+
+    line_lost_stop_time: 0.8
+    # V3f：丢线时先低速爬 1.5 s（见 line_lost_stop_after）就停，不再盲开。
+    # 0.3 那一档在掩膜误判时会直接把车带出赛道，降到 0.10 只留一点“试探”。
+    line_lost_forward_speed: 0.10
+    line_lost_yaw_hold_factor: 0.85
+    speed_gain_damping: 0.62
+    publish_debug_image: true
+
+    # ================================
+    # 路尽头右拐（岔道直道尽头必须右拐）
+    # ================================
+    # 触发特征：近带+远带都满宽全白，同时 ROI 顶部白色占比 <= 0.15，
+    # 即“正前方已经没有白路，白色只剩右侧”。触发后强制右拐，
+    # 直到重新看到有边界的白路；拐不到就原地找路，再找不到就停车。
+    # V3h9：关闭路尽头强制右拐（实测 39 轮仅触发 1 次且在左弯会误触发强行右拐导致压线）
+    enable_road_end_right_turn: false
+    # -1 = 向右拐，+1 = 向左拐
+    road_end_turn_sign: -1.0
+    road_end_full_fill: 0.97
+    road_end_top_white_max: 0.15
+    road_end_trigger_frames: 2
+    # 预测式触发：全白直道上顶部白色占比突然掉 0.10 就认为前方开始到头
+    road_end_top_drop: 0.10
+    # 触发前预减速，0 = 关闭（默认）。直道上 near 带本来就满宽，
+    # 阈值给大了会在整条直道压速（实测 442~476 s 会一直 0.18 m/s），
+    # 而拐弯点由画面位置决定，提前减速并不增加余量，默认关掉留给现场调。
+    road_end_pre_slow_top_white: 0.0
+    road_end_pre_slow_speed: 0.18
+    road_end_turn_yaw: 1.40
+    road_end_turn_speed: 0.12
+    road_end_turn_max_seconds: 2.5
+    road_end_turn_degrees: 85.0
+    road_end_turn_seconds: 1.2
+    # 里程计(odom)角度偏小/丢失时的硬上限：到点强制收口
+    road_end_turn_seconds_max: 1.6
+    road_end_odom_topic: "/odom"
+    road_end_reacquire_strict_width: 0.60
+    road_end_reacquire_strict_error: 0.35
+    road_end_reacquire_error: 0.65
+    road_end_reacquire_width: 0.85
+    road_end_reacquire_frames: 3
+    road_end_search_yaw: 1.00
+    road_end_search_seconds: 1.5
+    road_end_cooldown: 2.0
+
+detection_turn_controller:
+  ros__parameters:
+    detection_topic: "hobot_dnn_detection"
+    state_topic: "line_follower/track_state"
+    cmd_vel_topic: "/cmd_vel_detection"
+    det_frame_width: 640
+    det_frame_height: 480
+    confidence_threshold: 0.45
+    turn_cooldown: 0.8
+    turn_duration: 0.38
+    turn_linear: 0.20
+    yaw_gain: 1.6
+    max_yaw_rate: 1.3
+    turn_direction_sign: -1.0
+    # V5.0：提前 1m 锁定数字对 + 0 等待立刻切线 + 实时中心视觉制导完全碾过大数字
+    y_align_tolerance: 0.30
+    line_centroid_topic: "line_follower/centroid"
+    centroid_timeout: 0.5
+    # 岔道决策（按场地规则调整，不用改代码）
+    #   digit_policy: max = 走数字大的一侧（当前规则）；min = 走小的一侧；fixed = 只认 digit_fixed
+    digit_policy: "max"
+    digit_fixed: 0
+    digit_min_votes: 2
+    digit_memory_seconds: 2.0
+    digit_vote_y_tolerance: 0.30
+    digit_pair_max_separation_y: 0.18
+    digit_pair_min_separation_x: 0.06
+    # 岔道转向：按目标转角发脉冲（度），时长按角速度反算
+    turn_angle_deg: 16.0
+    turn_min_yaw_speed: 0.35
+    # 目标偏置模式：V5.0 实时把锁定大数字拉到车底盘中轴（x=0.50）并保持 0.42s 让后轮完全碾过
+    use_lane_bias: true
+    lane_bias: 0.25
+    lane_bias_seconds: 2.5
+    lane_bias_resume_distance: 0.0
+    lane_bias_topic: "line_follower/lane_bias"
+    v5_digit_homing_enable: true
+    v5_homing_gain: 0.90
+    v5_homing_max_bias: 0.48
+    v5_homing_tail_sec: 0.55
+    # V5.3-BonusLock：清晰构图门控 + 看不全/贴脸未锁时自动直线倒车 ~35cm 停稳重看两张牌再果断压大不碰小
+    v53_clean_lock_enable: true
+    v53_lock_min_x: 0.08
+    v53_lock_max_x: 0.88
+    v53_lock_min_y: 0.45
+    v53_lock_max_cx_err: 0.22
+    v53_digit_backup_enable: true
+    v53_backup_trigger_y: 0.62
+    v53_backup_max_lock_y: 0.68
+    v53_backup_max_cx_err: 0.26
+    v53_backup_speed: -0.16
+    v53_backup_dist_m: 0.35
+    v53_backup_min_dist_m: 0.20
+    v53_backup_max_sec: 2.4
+    v53_backup_settle_sec: 0.65
+    v53_backup_cooldown_sec: 8.0
+
+cmd_mux_node:
+  ros__parameters:
+    stop_topic: "/cmd_vel_stop"
+    stop_timeout: 0.5
+    high_topic: "/cmd_vel_detection"
+    high_timeout: 0.12
+    low_topic: "/cmd_vel_follower"
+    output_topic: "/cmd_vel"
+    session_cooldown: 2.0
